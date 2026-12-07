@@ -2404,9 +2404,6 @@ async function ensureMermaLocation(){const ls=await getAllRecords('locations');l
 async function ensureProductLots(p){if(!p||p.quantity<=0)return[];let ls=(await getAllRecords('stockLots')).filter(l=>l.productId===p.id&&l.location===p.location&&l.quantityRemaining>0);const total=ls.reduce((n,l)=>n+l.quantityRemaining,0);if(total<p.quantity)await addRecord('stockLots',{productId:p.id,location:p.location,quantityRemaining:p.quantity-total,originalQuantity:p.quantity-total,unitCost:roundCUP(p.price||0),unitSale:roundCUP(p.salePrice||p.price||0),createdAt:p.dateAdded||Date.now(),migrated:true});return(await getAllRecords('stockLots')).filter(l=>l.productId===p.id&&l.location===p.location&&l.quantityRemaining>0);}
 async function consumeStockFIFO(p,q){if(!validInventoryQuantity(q))throw new Error('La cantidad FIFO debe ser positiva (hasta 6 decimales).');const ls=await ensureProductLots(p);ls.sort((a,b)=>(a.createdAt||0)-(b.createdAt||0)||(a.id||0)-(b.id||0));const available=ls.reduce((n,l)=>n+(l.quantityRemaining||0),0);if(available<q)throw new Error(`Capas FIFO insuficientes para ${p.brand||'producto'}: ${available} disponibles y ${q} solicitadas.`);let left=q,cost=0,sale=0;const allocations=[];for(const l of ls){if(left<=0)break;const take=Math.min(left,l.quantityRemaining);l.quantityRemaining-=take;await updateRecord('stockLots',l);allocations.push({lotId:l.id,quantity:take,unitCost:l.unitCost||0,unitSale:l.unitSale||0,createdAt:l.createdAt||Date.now()});cost+=take*(l.unitCost||0);sale+=take*(l.unitSale||0);left-=take;}if(Math.abs(left)>0.000001)throw new Error('No se pudo completar el consumo FIFO.');return{allocations,averageCost:roundCUP(cost/q),averageSale:roundCUP(sale/q)};}
 async function addStockLot(pid,loc,q,cost,sale,date=Date.now(),movementId=null){if(q>0)return addRecord('stockLots',{productId:pid,location:loc,quantityRemaining:q,originalQuantity:q,unitCost:roundCUP(cost||0),unitSale:roundCUP(sale||0),createdAt:date,movementId});}
-async function quoteStockFIFO(p,q){if(!validInventoryQuantity(q))throw new Error('La cantidad FIFO debe ser positiva (hasta 6 decimales).');const ls=await ensureProductLots(p);ls.sort((a,b)=>(a.createdAt||0)-(b.createdAt||0)||(a.id||0)-(b.id||0));let left=q,cost=0,sale=0;for(const l of ls){if(left<=0)break;const take=Math.min(left,l.quantityRemaining);cost+=take*(l.unitCost||0);sale+=take*(l.unitSale||0);left-=take;}if(left>0)throw new Error(`Stock FIFO insuficiente para ${p.brand||'producto'}.`);return{averageCost:roundCUP(cost/q),averageSale:roundCUP(sale/q)};}
-async function restoreStockAllocations(pid,loc,allocs){for(const a of allocs||[]){if(a.lotId){const l=await getRecordById('stockLots',a.lotId);if(l){l.quantityRemaining+=a.quantity;await updateRecord('stockLots',l);continue;}}await addStockLot(pid,loc,a.quantity,a.unitCost,a.unitSale,a.createdAt||Date.now());}}
-
 function updateRecord(storeName, data) { return new Promise((res,rej) => { const tx=db.transaction([storeName],'readwrite'); const s=tx.objectStore(storeName); const r=s.put(data); r.onsuccess=()=>res(r.result); r.onerror=()=>rej(r.error); }); }
 function deleteRecord(storeName, id) { return new Promise((res,rej) => { const tx=db.transaction([storeName],'readwrite'); const s=tx.objectStore(storeName); const r=s.delete(id); r.onsuccess=()=>res(); r.onerror=()=>rej(r.error); }); }
 function getAllRecords(storeName) { return new Promise((res,rej) => { const tx=db.transaction([storeName],'readonly'); const s=tx.objectStore(storeName); const r=s.getAll(); r.onsuccess=()=>res(r.result); r.onerror=()=>rej(r.error); }); }
@@ -2925,9 +2922,16 @@ function openProductModal(productId=null) {
             document.getElementById('productMinStock').value = product.minStock;
             // F1: mostrar margen actual al editar (solo admin) + equivalente CUP (todos los roles)
             setTimeout(updateMarginHint, 50);
+            // >>> TEMP-INITIAL-STOCK-EDIT: INICIO (retirar al terminar la carga inicial)
+            // Permite al admin editar cantidad desde la ficha; no genera movimientos.
             const qtyInput = document.getElementById('productQuantity');
-            qtyInput.disabled = true;
-            document.getElementById('productQtyHint').classList.remove('hidden');
+            const qtyHint = document.getElementById('productQtyHint');
+            qtyInput.disabled = currentRole !== 'admin';
+            qtyHint.classList.remove('hidden');
+            qtyHint.textContent = currentRole === 'admin'
+                ? '⚠️ Modo temporal de carga inicial: puedes corregir las existencias desde aquí. Este ajuste no registra un movimiento.'
+                : '🔒 Bloqueado en edición. Usa un movimiento para cambiar el stock.';
+            // <<< TEMP-INITIAL-STOCK-EDIT: FIN (restaurar bloqueo original del campo)
             // vendor_tienda editando: mantener ubicación bloqueada al valor original
             if (role.entradaCreateOnly && locSelect) {
                 locSelect.disabled = true;
@@ -2988,7 +2992,11 @@ async function saveProduct(event) {
         const existing=await getRecordById('products',parseInt(productId));
         if(!existing){await appAlert('No se encontró el producto que intentas editar.','error','Producto inexistente');return;}
         if(currentRole!=='admin'&&!accessibleLocationNames.includes(existing.location)){await appAlert('No tienes acceso a este producto.','warning','Acceso restringido');return;}
-        if(quantity!==existing.quantity||location!==existing.location){await appAlert('El stock y la locación no se modifican desde la ficha del producto. Registra una Entrada, Salida o Transferencia para conservar el historial FIFO.','warning','Usa Movimientos de inventario');return;}
+        if(location!==existing.location){await appAlert('La ubicación no se modifica desde la ficha del producto. Registra una Transferencia para cambiarla.','warning','Usa Movimientos de inventario');return;}
+        // >>> TEMP-INITIAL-STOCK-EDIT: INICIO (retirar al terminar la carga inicial)
+        // Excepción temporal: solo admin puede guardar cambios de cantidad sin crear movimientos.
+        if(quantity!==existing.quantity&&currentRole!=='admin'){await appAlert('El stock no se modifica desde la ficha del producto. Registra una Entrada, Salida o Transferencia.','warning','Usa Movimientos de inventario');return;}
+        // <<< TEMP-INITIAL-STOCK-EDIT: FIN (restaurar validación para todos los roles)
     }
 
     // Precio de compra — solo admin lo ingresa, y puede dejarlo vacío (costPending)
