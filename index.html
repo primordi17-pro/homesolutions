@@ -2922,6 +2922,8 @@ function openProductModal(productId=null) {
             document.getElementById('productMinStock').value = product.minStock;
             // F1: mostrar margen actual al editar (solo admin) + equivalente CUP (todos los roles)
             setTimeout(updateMarginHint, 50);
+            // >>> TEMP-INITIAL-STOCK-EDIT: INICIO (retirar al terminar la carga inicial)
+            // Permite al admin editar cantidad desde la ficha; no genera movimientos.
             const qtyInput = document.getElementById('productQuantity');
             const qtyHint = document.getElementById('productQtyHint');
             qtyInput.disabled = currentRole !== 'admin';
@@ -2929,6 +2931,7 @@ function openProductModal(productId=null) {
             qtyHint.textContent = currentRole === 'admin'
                 ? '⚠️ Modo temporal de carga inicial: puedes corregir las existencias desde aquí. Este ajuste no registra un movimiento.'
                 : '🔒 Bloqueado en edición. Usa un movimiento para cambiar el stock.';
+            // <<< TEMP-INITIAL-STOCK-EDIT: FIN (restaurar bloqueo original del campo)
             // vendor_tienda editando: mantener ubicación bloqueada al valor original
             if (role.entradaCreateOnly && locSelect) {
                 locSelect.disabled = true;
@@ -2990,7 +2993,10 @@ async function saveProduct(event) {
         if(!existing){await appAlert('No se encontró el producto que intentas editar.','error','Producto inexistente');return;}
         if(currentRole!=='admin'&&!accessibleLocationNames.includes(existing.location)){await appAlert('No tienes acceso a este producto.','warning','Acceso restringido');return;}
         if(location!==existing.location){await appAlert('La ubicación no se modifica desde la ficha del producto. Registra una Transferencia para cambiarla.','warning','Usa Movimientos de inventario');return;}
+        // >>> TEMP-INITIAL-STOCK-EDIT: INICIO (retirar al terminar la carga inicial)
+        // Excepción temporal: solo admin puede guardar cambios de cantidad sin crear movimientos.
         if(quantity!==existing.quantity&&currentRole!=='admin'){await appAlert('El stock no se modifica desde la ficha del producto. Registra una Entrada, Salida o Transferencia.','warning','Usa Movimientos de inventario');return;}
+        // <<< TEMP-INITIAL-STOCK-EDIT: FIN (restaurar validación para todos los roles)
     }
 
     // Precio de compra — solo admin lo ingresa, y puede dejarlo vacío (costPending)
