@@ -3011,8 +3011,10 @@ async function saveProduct(event) {
     if(!role||!role.canCreateProduct){await appAlert('Tu rol no tiene permiso para crear o editar productos.','warning','Acceso restringido');return;}
     if(!Number.isFinite(quantity)||quantity<0||!Number.isFinite(minStock)||minStock<0||Math.abs(quantity*1000000-Math.round(quantity*1000000))>0.01||Math.abs(minStock*1000000-Math.round(minStock*1000000))>0.01){await appAlert('Las cantidades deben ser números enteros no negativos.','warning','Cantidad inválida');return;}
     if(currentRole!=='admin'&&!accessibleLocationNames.includes(location)){await appAlert('No tienes permiso para registrar productos en esa locación.','warning','Locación no autorizada');return;}
+    let originalQuantityForEdit=quantity;
     if(productId){
         const existing=await getRecordById('products',parseInt(productId));
+        originalQuantityForEdit=Number(existing?.quantity ?? quantity);
         if(!existing){await appAlert('No se encontró el producto que intentas editar.','error','Producto inexistente');return;}
         if(currentRole!=='admin'&&!accessibleLocationNames.includes(existing.location)){await appAlert('No tienes acceso a este producto.','warning','Acceso restringido');return;}
         if(location!==existing.location){await appAlert('La ubicación no se modifica desde la ficha del producto. Registra una Transferencia para cambiarla.','warning','Usa Movimientos de inventario');return;}
@@ -3062,7 +3064,6 @@ async function saveProduct(event) {
     let originalDateAdded = Date.now();
     if (productId) {
         const originalProduct = await getRecordById('products', parseInt(productId));
-        const existingQuantityForEdit = Number(originalProduct?.quantity ?? quantity);
         if(role.canViewCost&&originalProduct&&(roundCUP(price)!==roundCUP(originalProduct.price||0)||roundCUP(salePrice)!==roundCUP(originalProduct.salePrice||originalProduct.price||0))){await appAlert('Los precios de las existencias nuevas se establecen al registrar una Entrada. No cambies precios desde la ficha del producto, para conservar la valoración histórica de los lotes.','warning','Actualiza precios mediante una Entrada');return;}
        originalDateAdded = (originalProduct && originalProduct.dateAdded)
         ? originalProduct.dateAdded
@@ -3096,7 +3097,7 @@ async function saveProduct(event) {
     if (productId) {
         productData.id=parseInt(productId);
         // Solo el administrador puede corregir temporalmente cantidades durante la carga inicial.
-        if(currentRole==='admin'&&quantity!==existingQuantityForEdit){
+        if(currentRole==='admin'&&quantity!==originalQuantityForEdit){
             const productBeforeEdit=await getRecordById('products',parseInt(productId));
             await reconcileTemporaryAdminStock(productBeforeEdit,quantity);
         }
