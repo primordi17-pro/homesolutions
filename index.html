@@ -2404,32 +2404,6 @@ async function ensureMermaLocation(){const ls=await getAllRecords('locations');l
 async function ensureProductLots(p){if(!p||p.quantity<=0)return[];let ls=(await getAllRecords('stockLots')).filter(l=>l.productId===p.id&&l.location===p.location&&l.quantityRemaining>0);const total=ls.reduce((n,l)=>n+l.quantityRemaining,0);if(total<p.quantity)await addRecord('stockLots',{productId:p.id,location:p.location,quantityRemaining:p.quantity-total,originalQuantity:p.quantity-total,unitCost:roundCUP(p.price||0),unitSale:roundCUP(p.salePrice||p.price||0),createdAt:p.dateAdded||Date.now(),migrated:true});return(await getAllRecords('stockLots')).filter(l=>l.productId===p.id&&l.location===p.location&&l.quantityRemaining>0);}
 async function consumeStockFIFO(p,q){if(!validInventoryQuantity(q))throw new Error('La cantidad FIFO debe ser positiva (hasta 6 decimales).');const ls=await ensureProductLots(p);ls.sort((a,b)=>(a.createdAt||0)-(b.createdAt||0)||(a.id||0)-(b.id||0));const available=ls.reduce((n,l)=>n+(l.quantityRemaining||0),0);if(available<q)throw new Error(`Capas FIFO insuficientes para ${p.brand||'producto'}: ${available} disponibles y ${q} solicitadas.`);let left=q,cost=0,sale=0;const allocations=[];for(const l of ls){if(left<=0)break;const take=Math.min(left,l.quantityRemaining);l.quantityRemaining-=take;await updateRecord('stockLots',l);allocations.push({lotId:l.id,quantity:take,unitCost:l.unitCost||0,unitSale:l.unitSale||0,createdAt:l.createdAt||Date.now()});cost+=take*(l.unitCost||0);sale+=take*(l.unitSale||0);left-=take;}if(Math.abs(left)>0.000001)throw new Error('No se pudo completar el consumo FIFO.');return{allocations,averageCost:roundCUP(cost/q),averageSale:roundCUP(sale/q)};}
 async function addStockLot(pid,loc,q,cost,sale,date=Date.now(),movementId=null){if(q>0)return addRecord('stockLots',{productId:pid,location:loc,quantityRemaining:q,originalQuantity:q,unitCost:roundCUP(cost||0),unitSale:roundCUP(sale||0),createdAt:date,movementId});}
-// Ajuste temporal de stock para la carga inicial: conserva la coherencia de las capas FIFO sin crear movimientos.
-async function reconcileTemporaryAdminStock(product,targetQuantity){
-    await ensureProductLots(product);
-    const lots=(await getAllRecords('stockLots')).filter(l=>l.productId===product.id&&l.location===product.location&&Number(l.quantityRemaining)>0);
-    const current=lots.reduce((sum,l)=>sum+Number(l.quantityRemaining||0),0);
-    let delta=Number(targetQuantity)-current;
-    if(Math.abs(delta)<0.000001)return;
-    if(delta>0){
-        await addStockLot(product.id,product.location,delta,product.price||0,product.salePrice||product.price||0,Date.now(),null);
-        return;
-    }
-    // Al reducir, descuenta primero las capas más recientes para preservar el coste histórico FIFO más antiguo.
-    lots.sort((a,b)=>(b.createdAt||0)-(a.createdAt||0)||(b.id||0)-(a.id||0));
-    let remaining=Math.abs(delta);
-    for(const lot of lots){
-        if(remaining<=0.000001)break;
-        const take=Math.min(remaining,Number(lot.quantityRemaining||0));
-        lot.quantityRemaining=Number(lot.quantityRemaining||0)-take;
-        await updateRecord('stockLots',lot);
-        remaining-=take;
-    }
-    if(remaining>0.000001)throw new Error('No se pudo sincronizar el ajuste temporal con las capas FIFO.');
-}
-async function quoteStockFIFO(p,q){if(!validInventoryQuantity(q))throw new Error('La cantidad FIFO debe ser positiva (hasta 6 decimales).');const ls=await ensureProductLots(p);ls.sort((a,b)=>(a.createdAt||0)-(b.createdAt||0)||(a.id||0)-(b.id||0));let left=q,cost=0,sale=0;for(const l of ls){if(left<=0)break;const take=Math.min(left,l.quantityRemaining);cost+=take*(l.unitCost||0);sale+=take*(l.unitSale||0);left-=take;}if(left>0)throw new Error(`Stock FIFO insuficiente para ${p.brand||'producto'}.`);return{averageCost:roundCUP(cost/q),averageSale:roundCUP(sale/q)};}
-async function restoreStockAllocations(pid,loc,allocs){for(const a of allocs||[]){if(a.lotId){const l=await getRecordById('stockLots',a.lotId);if(l){l.quantityRemaining+=a.quantity;await updateRecord('stockLots',l);continue;}}await addStockLot(pid,loc,a.quantity,a.unitCost,a.unitSale,a.createdAt||Date.now());}}
-
 function updateRecord(storeName, data) { return new Promise((res,rej) => { const tx=db.transaction([storeName],'readwrite'); const s=tx.objectStore(storeName); const r=s.put(data); r.onsuccess=()=>res(r.result); r.onerror=()=>rej(r.error); }); }
 function deleteRecord(storeName, id) { return new Promise((res,rej) => { const tx=db.transaction([storeName],'readwrite'); const s=tx.objectStore(storeName); const r=s.delete(id); r.onsuccess=()=>res(); r.onerror=()=>rej(r.error); }); }
 function getAllRecords(storeName) { return new Promise((res,rej) => { const tx=db.transaction([storeName],'readonly'); const s=tx.objectStore(storeName); const r=s.getAll(); r.onsuccess=()=>res(r.result); r.onerror=()=>rej(r.error); }); }
@@ -3011,10 +2985,8 @@ async function saveProduct(event) {
     if(!role||!role.canCreateProduct){await appAlert('Tu rol no tiene permiso para crear o editar productos.','warning','Acceso restringido');return;}
     if(!Number.isFinite(quantity)||quantity<0||!Number.isFinite(minStock)||minStock<0||Math.abs(quantity*1000000-Math.round(quantity*1000000))>0.01||Math.abs(minStock*1000000-Math.round(minStock*1000000))>0.01){await appAlert('Las cantidades deben ser números enteros no negativos.','warning','Cantidad inválida');return;}
     if(currentRole!=='admin'&&!accessibleLocationNames.includes(location)){await appAlert('No tienes permiso para registrar productos en esa locación.','warning','Locación no autorizada');return;}
-    let originalQuantityForEdit=quantity;
     if(productId){
         const existing=await getRecordById('products',parseInt(productId));
-        originalQuantityForEdit=Number(existing?.quantity ?? quantity);
         if(!existing){await appAlert('No se encontró el producto que intentas editar.','error','Producto inexistente');return;}
         if(currentRole!=='admin'&&!accessibleLocationNames.includes(existing.location)){await appAlert('No tienes acceso a este producto.','warning','Acceso restringido');return;}
         if(location!==existing.location){await appAlert('La ubicación no se modifica desde la ficha del producto. Registra una Transferencia para cambiarla.','warning','Usa Movimientos de inventario');return;}
@@ -3096,11 +3068,6 @@ async function saveProduct(event) {
     }
     if (productId) {
         productData.id=parseInt(productId);
-        // Solo el administrador puede corregir temporalmente cantidades durante la carga inicial.
-        if(currentRole==='admin'&&quantity!==originalQuantityForEdit){
-            const productBeforeEdit=await getRecordById('products',parseInt(productId));
-            await reconcileTemporaryAdminStock(productBeforeEdit,quantity);
-        }
         await updateRecord('products',productData);
         // F4: si hay precio de costo conocido, actualizar costHistory con la tasa actual
         if (!costPending && price > 0) {
